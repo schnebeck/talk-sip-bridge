@@ -64,6 +64,9 @@ class InboundCalls:
 
     def __init__(self, client):
         self.client = client
+        # Held while a ring is being started: it can only be stopped once
+        # Talk is through with starting it, or the start comes last.
+        self.starting = asyncio.Lock()
 
     async def room_for(self, line, caller: str, dialled: str):
         """Which room an incoming call belongs in, and who the caller is
@@ -190,27 +193,44 @@ class InboundCalls:
         except asyncio.TimeoutError:
             print(f"[talk] No room-join confirmation for {roomid} yet, ringing anyway")
 
+        account = roomid, line.notify_user, line.notify_app_password
         with self.client._call_sessions_lock:
-            entry = self.client._call_sessions.get(call_id)
-            if entry is None:
+            if call_id not in self.client._call_sessions:
                 return  # the caller gave up while the room was being joined
-            entry.waiting_for_accept = True
-
-        opener, ring_sessionid = await asyncio.to_thread(
-            talk_ocs.start_ring, roomid, line.notify_user, line.notify_app_password)
-        if opener is None:
+        async with self.starting:
+            opener, ring_sessionid = await asyncio.to_thread(talk_ocs.enter_room, *account)
+            if opener is None:
+                return
             with self.client._call_sessions_lock:
                 entry = self.client._call_sessions.get(call_id)
                 if entry is not None:
-                    entry.waiting_for_accept = False
+                    # Known before the call starts: from then on this session
+                    # can be announced, somebody can answer and the caller can
+                    # give up, all while Talk is still busy starting it.
+                    entry.talk_ring_opener = opener
+                    entry.talk_ring_sessionid = ring_sessionid
+                    entry.waiting_for_accept = True
+            ringing = entry is not None and await asyncio.to_thread(talk_ocs.start_ring, opener, *account)
+        if entry is None:
+            await self.stop_ring(roomid, opener, line)
+            return
+        if not ringing:
+            with self.client._call_sessions_lock:
+                entry.waiting_for_accept = False
+                entry.talk_ring_opener = None
+            await self.stop_ring(roomid, opener, line)
             return
 
+        if self.still_ringing(call_id):
+            print(f"[talk] Ringing {line.notify_user} for call {call_id} from {caller}, "
+                  f"watching room {roomid} for accept")
+        await asyncio.to_thread(talk_ocs.ring_everyone, *account, lambda: self.still_ringing(call_id))
+
+    def still_ringing(self, call_id: str) -> bool:
         with self.client._call_sessions_lock:
             entry = self.client._call_sessions.get(call_id)
-            if entry is not None:
-                entry.talk_ring_opener = opener
-                entry.talk_ring_sessionid = ring_sessionid
-        print(f"[talk] Ringing {line.notify_user} for call {call_id} from {caller}, watching room {roomid} for accept")
+            return entry is not None and entry.waiting_for_accept
 
     async def stop_ring(self, roomid: str, opener, line):
-        await asyncio.to_thread(talk_ocs.stop_ring, opener, roomid, line.notify_user, line.notify_app_password)
+        async with self.starting:
+            await asyncio.to_thread(talk_ocs.stop_ring, opener, roomid, line.notify_user, line.notify_app_password)

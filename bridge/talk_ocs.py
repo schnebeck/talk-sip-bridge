@@ -21,7 +21,7 @@ Talk client would: establish a room session, join the call, ring the
 attendees. Joining the call without a room session first fails with 404.
 
 Every call here is blocking HTTP and belongs on a worker thread. The room
-session lives in a cookie jar, so the opener returned by start_ring has to
+session lives in a cookie jar, so the opener returned by enter_room has to
 be handed back to stop_ring for Talk to attribute the leave correctly.
 """
 import base64
@@ -30,21 +30,57 @@ import json
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from config import config
 
+# Each is a PHP process on the server for as long as its push takes.
+RINGS_AT_ONCE = 8
 
-def request(opener, base: str, auth_header: str, method: str, path: str, body: dict = None):
+# As long as a caller may be expected to wait.
+START_TIMEOUT = 30
+
+
+def request(opener, base: str, auth_header: str, method: str, path: str, body: dict = None,
+            timeout: float = 5):
     data = json.dumps(body).encode() if body is not None else None
     headers = {"OCS-APIREQUEST": "true", "Accept": "application/json", "Authorization": auth_header}
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(f"{base}{path}", data=data, method=method, headers=headers)
-    with opener.open(req, timeout=5) as resp:
+    with opener.open(req, timeout=timeout) as resp:
         return resp.read()
 
 
-def start_ring(roomid: str, nc_user: str, nc_app_password: str):
+def enter_room(roomid: str, nc_user: str, nc_app_password: str):
+    """Establishes the room session that start_ring needs: joining the call
+    without one fails with 404 - confirmed live, Talk's RequireParticipant
+    check rejects it. The session lives in cookies, like a browser's, so
+    the returned opener has to be kept for start_ring and stop_ring -
+    joining a fresh session there and leaving immediately would end the
+    call before anyone had a chance to answer it.
+
+    Returns (opener, session_id), or (None, None) if the feature isn't
+    configured or it failed. The signaling server broadcasts this session
+    joining the call to every room member including our own internal
+    client, so it has to be recognized and excluded from "a human accepted"
+    detection. That can happen long before start_ring returns, which is why
+    this is a step of its own."""
+    if not nc_user or not nc_app_password:
+        return None, None
+    base = config.backend_url.rstrip('/')
+    auth_header = "Basic " + base64.b64encode(f"{nc_user}:{nc_app_password}".encode()).decode()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    try:
+        joined = request(opener, base, auth_header, "POST",
+                         f"/ocs/v2.php/apps/spreed/api/v4/room/{roomid}/participants/active", {}, timeout=15)
+        return opener, json.loads(joined)["ocs"]["data"].get("sessionId")
+    except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
+        print(f"[talk] Entering room {roomid} to ring it failed: {e!r}")
+        return None, None
+
+
+def start_ring(opener, roomid: str, nc_user: str, nc_app_password: str) -> bool:
     """Uses Talk's own OCS call-signaling API (POST .../call/{token}) to
     make the bridge's Nextcloud account one more device joining the room's
     call - confirmed live that this is what actually triggers real ringing
@@ -52,43 +88,32 @@ def start_ring(roomid: str, nc_user: str, nc_app_password: str):
     into that account or already in the room, not just a chat message or a
     custom notification.
 
-    Joining the call requires an existing room session first - confirmed
-    live that calling the call endpoint directly, without having joined the
-    room, fails with 404 (Talk's RequireParticipant check rejects it). The
-    room join is cookie/session-based (like a browser), so the returned
-    opener/cookie jar has to be kept and reused for the matching
-    stop_ring call - joining a fresh session there and leaving
-    immediately would end the call before anyone had a chance to answer it.
-
-    Returns (opener, session_id) on success, or (None, None) if the feature
-    isn't configured or the calls failed. session_id is the room session id
-    Talk assigned to this triggering join (from the join-room response) -
-    the signaling server broadcasts this same account joining the call to
-    every room member including our own internal client, so it has to be
-    recognized and excluded from "a human accepted" detection, or the
-    bridge would immediately mistake its own ring-trigger for an accept."""
-    if not nc_user or not nc_app_password:
-        return None, None
+    Returns whether the room may be ringing. Talk starts the call first and
+    answers only once it has delivered the notifications, one device after
+    another, so no answer in time does not mean no call: somebody picked up
+    in Talk while the bridge had given up on them after five seconds."""
     base = config.backend_url.rstrip('/')
     auth_header = "Basic " + base64.b64encode(f"{nc_user}:{nc_app_password}".encode()).decode()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    started = time.monotonic()
     try:
-        join_resp = request(opener, base, auth_header, "POST", f"/ocs/v2.php/apps/spreed/api/v4/room/{roomid}/participants/active", {})
-        session_id = json.loads(join_resp)["ocs"]["data"].get("sessionId")
-        started = time.monotonic()
-        request(opener, base, auth_header, "POST", f"/ocs/v2.php/apps/spreed/api/v4/call/{roomid}", {"flags": 1})
-        # This is the moment Talk clients start showing an incoming call.
-        # A caller waits about twenty seconds, so how much of that this
-        # takes is worth knowing on every call rather than guessing later.
+        request(opener, base, auth_header, "POST", f"/ocs/v2.php/apps/spreed/api/v4/call/{roomid}",
+                {"flags": 1}, timeout=START_TIMEOUT)
+        # Talk clients have been showing an incoming call for about this
+        # long. A caller waits about twenty seconds, so how much of that
+        # it takes is worth knowing on every call.
         print(f"[talk] Talk is ringing for room {roomid} ({time.monotonic() - started:.1f}s to join the call)")
-        _ring_attendees(opener, base, auth_header, roomid, nc_user)
-        return opener, session_id
-    except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
+        return True
+    except (urllib.error.URLError, OSError) as e:
+        if (isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError)
+                or getattr(e, "code", None) == 504):
+            print(f"[talk] Talk did not say within {time.monotonic() - started:.0f}s whether room {roomid} "
+                  f"is ringing, waiting for somebody to answer anyway")
+            return True
         print(f"[talk] Starting Talk call ring for room {roomid} failed: {e!r}")
-        return None, None
+        return False
 
 
-def _ring_attendees(opener, base: str, auth_header: str, roomid: str, nc_user: str):
+def ring_everyone(roomid: str, nc_user: str, nc_app_password: str, wanted=lambda: True):
     """Asks Talk to ring every real user in the room for the call that was
     just started. Joining the call alone does make Talk show an incoming
     call, but confirmed live: a client whose signaling session has gone
@@ -96,30 +121,46 @@ def _ring_attendees(opener, base: str, auth_header: str, roomid: str, nc_user: s
     no session ever joins the call. This is Talk's own "ring a participant
     for the ongoing call" path and delivers a fresh call notification, which
     is what gets the app to open a live session again. Best effort: the
-    join-driven ring stays in place regardless of what happens here."""
+    join-driven ring stays in place regardless of what happens here.
+
+    Everybody at once: Talk delivers the push notification before it
+    answers, which took 2.5s a person on one server, and the last of four
+    was rung when the caller had half given up. Without the cookies of the
+    session that started the call, because requests sharing one may be made
+    to wait for each other; Talk only asks that the account is in the call.
+
+    `wanted` is asked before each ring, for a call that is over or answered
+    by then. One that slips through is refused by Talk once this account
+    has left the call."""
+    base = config.backend_url.rstrip('/')
+    auth_header = "Basic " + base64.b64encode(f"{nc_user}:{nc_app_password}".encode()).decode()
     try:
-        raw = request(opener, base, auth_header, "GET",
-                                f"/ocs/v2.php/apps/spreed/api/v4/room/{roomid}/participants")
+        raw = request(urllib.request.build_opener(), base, auth_header, "GET",
+                      f"/ocs/v2.php/apps/spreed/api/v4/room/{roomid}/participants")
         participants = json.loads(raw)["ocs"]["data"]
     except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
         print(f"[talk] Could not list participants of room {roomid} to ring them: {e!r}")
         return
-    for participant in participants:
-        if participant.get("actorType") != "users" or participant.get("actorId") == nc_user:
-            continue
-        attendee_id = participant.get("attendeeId")
-        if attendee_id is None:
-            continue
+
+    def ring(participant):
+        if not wanted():
+            return
+        who = participant.get("actorId")
         try:
-            request(opener, base, auth_header, "POST",
-                              f"/ocs/v2.php/apps/spreed/api/v4/call/{roomid}/ring/{attendee_id}", {})
-            print(f"[talk] Rang {participant.get('actorId')} for the call in room {roomid}")
+            request(urllib.request.build_opener(), base, auth_header, "POST",
+                    f"/ocs/v2.php/apps/spreed/api/v4/call/{roomid}/ring/{participant['attendeeId']}", {})
+            print(f"[talk] Rang {who} for the call in room {roomid}")
         except urllib.error.HTTPError as e:
             # Talk refuses with "status" for do-not-disturb and stays silent
             # for someone already in the call - neither is a bridge fault.
-            print(f"[talk] Could not ring {participant.get('actorId')}: HTTP {e.code} {e.read()[:200]!r}")
+            print(f"[talk] Could not ring {who}: HTTP {e.code} {e.read()[:200]!r}")
         except (urllib.error.URLError, OSError) as e:
-            print(f"[talk] Could not ring {participant.get('actorId')}: {e!r}")
+            print(f"[talk] Could not ring {who}: {e!r}")
+
+    people = [p for p in participants if p.get("actorType") == "users"
+              and p.get("actorId") != nc_user and p.get("attendeeId") is not None]
+    with ThreadPoolExecutor(max_workers=RINGS_AT_ONCE) as pool:
+        list(pool.map(ring, people))
 
 
 def end_room_call(roomid: str, nc_user: str, nc_app_password: str):
@@ -181,9 +222,10 @@ def stop_ring(opener, roomid: str, nc_user: str, nc_app_password: str):
     whoever answered it, not to the account that made it ring."""
     base = config.backend_url.rstrip('/')
     auth_header = "Basic " + base64.b64encode(f"{nc_user}:{nc_app_password}".encode()).decode()
-    try:
-        request(opener, base, auth_header, "DELETE",
-                f"/ocs/v2.php/apps/spreed/api/v4/call/{roomid}", {"all": False})
-        request(opener, base, auth_header, "DELETE", f"/ocs/v2.php/apps/spreed/api/v4/room/{roomid}/participants/active")
-    except (urllib.error.URLError, OSError) as e:
-        print(f"[talk] Stopping Talk call ring for room {roomid} failed: {e!r}")
+    # Leaving the room is worth trying even where leaving the call failed: a
+    # session left behind stands in the call long after it.
+    for path, body in ((f"/call/{roomid}", {"all": False}), (f"/room/{roomid}/participants/active", None)):
+        try:
+            request(opener, base, auth_header, "DELETE", f"/ocs/v2.php/apps/spreed/api/v4{path}", body, timeout=15)
+        except (urllib.error.URLError, OSError) as e:
+            print(f"[talk] Stopping Talk call ring for room {roomid} failed: {e!r}")

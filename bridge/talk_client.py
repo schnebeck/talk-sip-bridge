@@ -225,8 +225,11 @@ class TalkClient:
             # The call ended (cancelled - a physical phone in the same
             # parallel ring group answered first, or the caller hung up)
             # before a human joined it in Talk - leave the ring-trigger call/
-            # room session, nothing else to publish/remove.
-            await self.inbound.stop_ring(roomid, entry.talk_ring_opener, self.call_manager.line)
+            # room session, nothing else to publish/remove. Not waited for:
+            # Talk may still be starting that call, and the next caller
+            # must not find the room being left under them.
+            self.run_later(self.inbound.stop_ring(roomid, entry.talk_ring_opener, self.call_manager.line),
+                           f"stop ring for {sip_call_id}")
         was_publishing = entry.is_publishing
         if entry.media:
             await entry.media.close()

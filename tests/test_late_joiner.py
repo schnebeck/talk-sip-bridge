@@ -63,7 +63,6 @@ def client_with_call(*, publishing=True, subscribed=False, roster=None, room=Non
     # every call with something truthy, which would read as "already
     # listening to them" for everybody and start nothing at all.
     entry.media.alive_for = lambda sessionid: subscribed
-    type(entry).is_publishing = property(lambda self: publishing)
     client._call_sessions = {CALL: entry}
     client._room_roster = roster if roster is not None else {HUMAN: {"is_human": True}}
     client._room_call = room if room is not None else in_call(**{HUMAN: FLAG_IN_CALL | FLAG_WITH_AUDIO})
