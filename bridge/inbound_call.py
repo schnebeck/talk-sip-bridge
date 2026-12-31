@@ -39,7 +39,7 @@ import talk_ocs
 import talk_sip_bridge
 from config import config
 from dialin_ivr import DialInIvr
-from sip_messages import caller_number
+from sip_messages import announced_number, caller_number
 
 
 def is_conference_call(line, dialled: str, caller: str) -> bool:
@@ -190,6 +190,14 @@ class InboundCalls:
         except asyncio.TimeoutError:
             print(f"[talk] No room-join confirmation for {roomid} yet, ringing anyway")
 
+        announcement = line.ring_room_name.replace("{caller}", announced_number(caller) or line.unknown_caller)
+        if announcement:
+            # Before ringing: the notification takes the name the room has
+            # when it is sent. And before the check below, so a caller who
+            # gives up meanwhile is still noticed.
+            await asyncio.to_thread(
+                talk_ocs.name_room, roomid, line.notify_user, line.notify_app_password, announcement)
+
         with self.client._call_sessions_lock:
             entry = self.client._call_sessions.get(call_id)
             if entry is None:
@@ -211,6 +219,10 @@ class InboundCalls:
                 entry.talk_ring_opener = opener
                 entry.talk_ring_sessionid = ring_sessionid
         print(f"[talk] Ringing {line.notify_user} for call {call_id} from {caller}, watching room {roomid} for accept")
+        if line.ring_chat_message:
+            # After the call has started, so that it is the last line.
+            await asyncio.to_thread(
+                talk_ocs.write_caller, roomid, line.notify_user, line.notify_app_password, announcement)
 
     async def stop_ring(self, roomid: str, opener, line):
         await asyncio.to_thread(talk_ocs.stop_ring, opener, roomid, line.notify_user, line.notify_app_password)

@@ -27,6 +27,7 @@ be handed back to stop_ring for Talk to attribute the leave correctly.
 import base64
 import http.cookiejar
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -34,14 +35,62 @@ import urllib.request
 from config import config
 
 
-def request(opener, base: str, auth_header: str, method: str, path: str, body: dict = None):
+def request(opener, base: str, auth_header: str, method: str, path: str, body: dict = None,
+            timeout: float = 5):
     data = json.dumps(body).encode() if body is not None else None
     headers = {"OCS-APIREQUEST": "true", "Accept": "application/json", "Authorization": auth_header}
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(f"{base}{path}", data=data, method=method, headers=headers)
-    with opener.open(req, timeout=5) as resp:
+    with opener.open(req, timeout=timeout) as resp:
         return resp.read()
+
+
+def name_room(roomid: str, nc_user: str, nc_app_password: str, name: str) -> bool:
+    """Names the room after whoever is calling, before it rings.
+
+    The name is left in place afterwards. Every change of it is a line in
+    the conversation, so putting the old one back would write two per call
+    where one already says who rang and when; and Talk words a missed call
+    with the name the room has when somebody looks, which would by then be
+    the wrong one. Talk writes nothing when the name does not change.
+
+    Best effort, and on a short leash: a caller is waiting, and a phone
+    that rings under yesterday's name is better than one that does not
+    ring. Needs moderator rights in the room, like ending its call does."""
+    base = config.backend_url.rstrip('/')
+    auth_header = "Basic " + base64.b64encode(f"{nc_user}:{nc_app_password}".encode()).decode()
+    try:
+        request(urllib.request.build_opener(), base, auth_header, "PUT",
+                f"/ocs/v2.php/apps/spreed/api/v4/room/{roomid}", {"roomName": name[:255]}, timeout=2)
+        return True
+    except urllib.error.HTTPError as e:
+        hint = (f" - {nc_user} needs moderator rights there (occ talk:room:promote)"
+                if e.code in (403, 404) else "")
+        print(f"[talk] Could not name room {roomid} after the caller: HTTP {e.code}{hint}")
+    except (urllib.error.URLError, OSError) as e:
+        print(f"[talk] Could not name room {roomid} after the caller: {e!r}")
+    return False
+
+
+def write_caller(roomid: str, nc_user: str, nc_app_password: str, text: str):
+    """Leaves a line in the conversation saying who is calling.
+
+    Talk's own line says that this account started a call, which is the
+    same for every caller, and the conversation list shows the last line
+    rather than the room's name. Silent, because the call itself is what
+    notifies. Best effort, and nothing waits for it.
+
+    The text comes from outside, so whatever Talk would read as a mention,
+    a link or formatting is taken out."""
+    text = " ".join(re.sub(r"://|[@*_~`#<>|\\\[\]\x00-\x1f]", " ", text).split())[:255]
+    base = config.backend_url.rstrip('/')
+    auth_header = "Basic " + base64.b64encode(f"{nc_user}:{nc_app_password}".encode()).decode()
+    try:
+        request(urllib.request.build_opener(), base, auth_header, "POST",
+                f"/ocs/v2.php/apps/spreed/api/v1/chat/{roomid}", {"message": text, "silent": True})
+    except (urllib.error.URLError, OSError) as e:
+        print(f"[talk] Could not write who is calling in room {roomid}: {e!r}")
 
 
 def start_ring(roomid: str, nc_user: str, nc_app_password: str):

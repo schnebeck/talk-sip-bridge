@@ -108,6 +108,31 @@ the bridge leaves the Talk call it triggered. See `docs/CONCEPT.md` point
 account's real login password. That account must already be a member of
 the line's `DEFAULT_ROOM`.
 
+### Showing who is calling
+
+Talk's call notification names the conversation, not the caller. With
+`RING_ROOM_NAME` set, the bridge renames the room just before it rings:
+
+```
+BRIDGE_RING_ROOM_NAME=Call from {caller}
+```
+
+`{caller}` is the number as the gateway announced it, or `UNKNOWN_CALLER`
+for a caller who withheld theirs. The new name stays until somebody else
+calls. That leaves one line per caller in the conversation, which doubles
+as its call log, and a missed call still says whose it was.
+
+Everybody in the room sees the name. `NOTIFY_USER` needs moderator rights
+in it (`occ talk:room:promote`). If renaming fails or takes longer than two
+seconds the call rings anyway, under the name the room had. A room meant
+for anything besides this line's calls is the wrong place for it.
+
+Talk's own line in the conversation, "... started a call", names
+`NOTIFY_USER` and not the caller, and the same caller twice in a row does
+not rename the room again. With `RING_CHAT_MESSAGE=true` the bridge also
+writes the room's new name as a message at every call. It is sent silently:
+the call is what notifies.
+
 ## Required
 
 | Variable | Meaning |
@@ -164,6 +189,9 @@ the line's `DEFAULT_ROOM`.
 | `BRIDGE_AGC_SILENCE_THRESHOLD` | 500 | Peak below which the AGC stops adapting. It has to clear the line's own noise floor - measured at 150-250 on the same handset - or the gain rides the noise up between words and drops again on the next syllable, heard as a bubbling background. |
 | `BRIDGE_NOTIFY_USER` | (empty) | Per-line. Nextcloud account the bridge signs into to ring a call on this line's behalf, via Talk's own OCS call API - see "Ring notification" above. Empty leaves the line ringing with no Talk-side signal, as before this existed. |
 | `BRIDGE_NOTIFY_APP_PASSWORD` | (empty) | Per-line. App password for `BRIDGE_NOTIFY_USER`'s account. |
+| `BRIDGE_RING_ROOM_NAME` | (empty) | Per-line. What the room is called from the moment a call rings in it; must contain `{caller}` - see "Showing who is calling" above. Empty leaves its name alone. |
+| `BRIDGE_RING_CHAT_MESSAGE` | `false` | Per-line. Whether every call also leaves that name as a message in the conversation. Needs `BRIDGE_RING_ROOM_NAME`. |
+| `BRIDGE_UNKNOWN_CALLER` | `unknown number` | Per-line. What `{caller}` says for a caller who withheld their number. |
 
 ## Media relay (only if the gateway can't reach this host directly)
 
