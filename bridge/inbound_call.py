@@ -210,7 +210,19 @@ class InboundCalls:
             if entry is not None:
                 entry.talk_ring_opener = opener
                 entry.talk_ring_sessionid = ring_sessionid
+        if not self.still_ringing(call_id):
+            # Given up or answered while Talk was starting the call: nobody
+            # else knew there was a ring to stop yet.
+            await self.stop_ring(roomid, opener, line)
+            return
         print(f"[talk] Ringing {line.notify_user} for call {call_id} from {caller}, watching room {roomid} for accept")
+        await asyncio.to_thread(talk_ocs.ring_everyone, roomid, line.notify_user, line.notify_app_password,
+                                lambda: self.still_ringing(call_id))
+
+    def still_ringing(self, call_id: str) -> bool:
+        with self.client._call_sessions_lock:
+            entry = self.client._call_sessions.get(call_id)
+            return entry is not None and entry.waiting_for_accept
 
     async def stop_ring(self, roomid: str, opener, line):
         await asyncio.to_thread(talk_ocs.stop_ring, opener, roomid, line.notify_user, line.notify_app_password)
