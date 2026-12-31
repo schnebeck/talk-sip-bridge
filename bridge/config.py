@@ -143,6 +143,30 @@ class LineConfig:
         # app password"), not its real login password.
         self.notify_user = env("NOTIFY_USER", "")
         self.notify_app_password = env("NOTIFY_APP_PASSWORD", "")
+        # What the configured room is called from the moment a call rings
+        # in it, e.g. "Call from {caller}". Talk's call notification names
+        # the room and nothing else, so this is the only place a caller
+        # can be announced before anybody has answered. Empty leaves the
+        # room's name alone.
+        self.ring_room_name = (env("RING_ROOM_NAME", "") or "").strip()
+        if self.ring_room_name and "{caller}" not in self.ring_room_name:
+            raise RuntimeError(f"{env_prefix}RING_ROOM_NAME must contain {{caller}}, "
+                               f"not {self.ring_room_name!r}")
+        self.unknown_caller = (env("UNKNOWN_CALLER", "") or "").strip() or "unknown number"
+        # Say who that number belongs to, from the address books this
+        # account can see, and how numbers written without a country code
+        # are to be read when the two are compared.
+        self.contacts = (env("CONTACTS", "") or "").strip().lower() == "true"
+        self.country_code = (env("COUNTRY_CODE", "") or "").strip().lstrip("+")
+        self.area_code = (env("AREA_CODE", "") or "").strip()
+        self.trunk_prefix = (env("TRUNK_PREFIX", "0") or "").strip()
+        for suffix, value in (("COUNTRY_CODE", self.country_code), ("AREA_CODE", self.area_code),
+                              ("TRUNK_PREFIX", self.trunk_prefix)):
+            if value and not re.fullmatch(r"[0-9]+", value):
+                raise RuntimeError(f"{env_prefix}{suffix} must be digits, not {value!r}")
+        if self.contacts and not (self.ring_room_name and self.notify_user and self.notify_app_password):
+            raise RuntimeError(f"{env_prefix}CONTACTS needs {env_prefix}RING_ROOM_NAME, which shows the "
+                               f"name, and the NOTIFY_USER account whose address books are read")
 
         # Which of the numbers reaching this line are the bridge's own,
         # as "<what the INVITE says>=<the number Nextcloud has in
@@ -326,6 +350,9 @@ class Config:
         # longer. Waiting too long costs a caller some silence on a line
         # that is busy anyway; waiting too little costs the call.
         self.empty_room_grace = _seconds("BRIDGE_EMPTY_ROOM_GRACE", 30)
+        # How old a name may be: the address books are read this often, in
+        # the background, so that no caller ever waits for them.
+        self.contacts_refresh = _seconds("BRIDGE_CONTACTS_REFRESH", 300)
         # How often a call's audio is summarised in the journal. Per
         # second it is four fifths of everything the daemon ever logs
         # and buries the lines that say what happened; the numbers still

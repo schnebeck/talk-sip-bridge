@@ -99,6 +99,62 @@ def caller_number(from_header: str) -> str:
     return uri_user.group(1) if uri_user else caller_display_name(from_header)
 
 
+def announced_number(from_header: str) -> str:
+    """The caller's number where there is one, else "".
+
+    A caller who withholds theirs still sends a user part - "anonymous",
+    "unavailable", whatever the provider writes there - and that word is
+    not a number to show, to look up or to ring back."""
+    number = caller_number(from_header)
+    return number if re.fullmatch(r"(?=.*[0-9])[0-9+*#]{1,32}", number) else ""
+
+
+def number_forms(number: str, country_code: str = "", area_code: str = "",
+                 trunk_prefix: str = "0") -> set:
+    """Every international number, digits only, that a written one can
+    stand for. Two numbers are the same when these overlap.
+
+    A gateway announces a caller one way and people write them down in
+    five others: with the country code or without, with the trunk prefix,
+    without the area code. Without a leading + there is no telling a
+    country code from the start of a national number, so both readings are
+    kept - the wrong one is a number nobody has."""
+    text = re.sub(r"^tel:", "", number.strip(), flags=re.IGNORECASE)
+    # An extension behind the number is not part of it.
+    text = re.split(r"[;,a-z]", text, maxsplit=1, flags=re.IGNORECASE)[0]
+    if "*" in text or "#" in text:
+        return set()   # a gateway's own notation for an internal phone
+    if text.startswith("+"):
+        text = text.replace("(0)", "")   # "+49 (0)30": dialled at home only
+    digits = re.sub(r"[^0-9]", "", text)
+    if not digits:
+        return set()
+    if text.startswith("+"):
+        forms = {digits}
+    elif digits.startswith("00"):
+        forms = {digits[2:]}
+    elif not country_code:
+        forms = {digits}
+    else:
+        national = digits
+        forms = {digits}
+        if trunk_prefix and digits.startswith(trunk_prefix):
+            national = digits[len(trunk_prefix):]
+            forms = set()
+        forms.add(country_code + national)
+        if area_code and len(national) <= 9:
+            forms.add(country_code + area_code + national)
+    return {_with_ninth_digit(form) for form in forms}
+
+
+def _with_ninth_digit(number: str) -> str:
+    """Brazil put a 9 in front of every mobile number. Address books still
+    hold the eight-digit ones, and some networks still announce them."""
+    if re.fullmatch(r"55[1-9]{2}[6-9][0-9]{7}", number):
+        return number[:4] + "9" + number[4:]
+    return number
+
+
 def caller_display_name(from_header: str) -> str:
     """What to call the caller on screen - the display name if the
     gateway sent one, else the number. For showing, not for matching or

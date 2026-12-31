@@ -39,7 +39,7 @@ import talk_ocs
 import talk_sip_bridge
 from config import config
 from dialin_ivr import DialInIvr
-from sip_messages import caller_number
+from sip_messages import announced_number, caller_number
 
 
 def is_conference_call(line, dialled: str, caller: str) -> bool:
@@ -64,6 +64,16 @@ class InboundCalls:
 
     def __init__(self, client):
         self.client = client
+        self.contacts = None   # a talk_ocs.ContactDirectory, for a line that wants names
+
+    def announcement(self, line, caller: str) -> str:
+        """What the room is called while this call rings. The number stays
+        beside a name: the name is only as good as the address book, and
+        the number is what one calls back."""
+        number = announced_number(caller)
+        name = self.contacts.name_for(number) if self.contacts and number else ""
+        return line.ring_room_name.replace(
+            "{caller}", f"{name}, {number}" if name else number or line.unknown_caller)
 
     async def room_for(self, line, caller: str, dialled: str):
         """Which room an incoming call belongs in, and who the caller is
@@ -189,6 +199,14 @@ class InboundCalls:
             await asyncio.wait_for(self.client._room_joined_event.wait(), timeout=1.5)
         except asyncio.TimeoutError:
             print(f"[talk] No room-join confirmation for {roomid} yet, ringing anyway")
+
+        if line.ring_room_name:
+            # Before ringing: the notification takes the name the room has
+            # when it is sent. And before the check below, so a caller who
+            # gives up meanwhile is still noticed.
+            await asyncio.to_thread(
+                talk_ocs.name_room, roomid, line.notify_user, line.notify_app_password,
+                self.announcement(line, caller))
 
         with self.client._call_sessions_lock:
             entry = self.client._call_sessions.get(call_id)
