@@ -79,6 +79,8 @@ class StubLine:
         self.default_room_token = ""
         self.notify_user = ""
         self.notify_app_password = ""
+        self.ring_room_name = ""
+        self.unknown_caller = "unknown number"
         self.__dict__.update(overrides)
 
 

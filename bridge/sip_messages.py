@@ -99,6 +99,16 @@ def caller_number(from_header: str) -> str:
     return uri_user.group(1) if uri_user else caller_display_name(from_header)
 
 
+def announced_number(from_header: str) -> str:
+    """The caller's number where there is one, else "".
+
+    A caller who withholds theirs still sends a user part - "anonymous",
+    "unavailable", whatever the provider writes there - and that word is
+    not a number to show, to look up or to ring back."""
+    number = caller_number(from_header)
+    return number if re.fullmatch(r"(?=.*[0-9])[0-9+*#]{1,32}", number) else ""
+
+
 def caller_display_name(from_header: str) -> str:
     """What to call the caller on screen - the display name if the
     gateway sent one, else the number. For showing, not for matching or
