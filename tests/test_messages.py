@@ -16,7 +16,7 @@
 """What the message helpers compute."""
 import unittest
 
-from sip_messages import (VALID_NUMBER, dialled_number, digest_response,
+from sip_messages import (VALID_NUMBER, announced_number, dialled_number, digest_response,
                           extract_contact_uri, md5hex, parse_auth_challenge,
                           parse_sip_headers)
 
@@ -137,6 +137,23 @@ class DialledNumberTest(unittest.TestCase):
     def test_nothing_to_go_on_is_empty_not_a_guess(self):
         self.assertEqual(dialled_number("INVITE sip:10.1.1.1 SIP/2.0", {}), "")
         self.assertEqual(dialled_number("", {}), "")
+
+
+class AnnouncedNumberTest(unittest.TestCase):
+    def test_a_number_is_what_the_gateway_sent(self):
+        for header, number in (('"Somebody" <sip:+4930123@192.0.2.1>;tag=1', "+4930123"),
+                               ("<sip:030123@192.0.2.1;user=phone>", "030123"),
+                               ('"Kitchen" <sip:**611@192.0.2.1>', "**611")):
+            with self.subTest(header=header):
+                self.assertEqual(announced_number(header), number)
+
+    def test_a_withheld_number_is_no_number(self):
+        """Providers write a word there, and it would otherwise be shown
+        and looked up as if it were one."""
+        for header in ('"Anonymous" <sip:anonymous@anonymous.invalid>;tag=1',
+                       "<sip:unavailable@192.0.2.1>", ""):
+            with self.subTest(header=header):
+                self.assertEqual(announced_number(header), "")
 
 
 class NumberAllowlistTest(unittest.TestCase):

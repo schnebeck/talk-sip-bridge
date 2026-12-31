@@ -34,14 +34,43 @@ import urllib.request
 from config import config
 
 
-def request(opener, base: str, auth_header: str, method: str, path: str, body: dict = None):
+def request(opener, base: str, auth_header: str, method: str, path: str, body: dict = None,
+            timeout: float = 5):
     data = json.dumps(body).encode() if body is not None else None
     headers = {"OCS-APIREQUEST": "true", "Accept": "application/json", "Authorization": auth_header}
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(f"{base}{path}", data=data, method=method, headers=headers)
-    with opener.open(req, timeout=5) as resp:
+    with opener.open(req, timeout=timeout) as resp:
         return resp.read()
+
+
+def name_room(roomid: str, nc_user: str, nc_app_password: str, name: str, timeout: float = 2) -> bool:
+    """Names the room after whoever is calling, before it rings - or, with
+    IDLE_ROOM_NAME set, gives it its own name back afterwards.
+
+    Without that setting the name is left in place. Every change of it is a line in
+    the conversation, so putting the old one back would write two per call
+    where one already says who rang and when; and Talk words a missed call
+    with the name the room has when somebody looks, which would by then be
+    the wrong one. Talk writes nothing when the name does not change.
+
+    Best effort, and on a short leash: a caller is waiting, and a phone
+    that rings under yesterday's name is better than one that does not
+    ring. Needs moderator rights in the room, like ending its call does."""
+    base = config.backend_url.rstrip('/')
+    auth_header = "Basic " + base64.b64encode(f"{nc_user}:{nc_app_password}".encode()).decode()
+    try:
+        request(urllib.request.build_opener(), base, auth_header, "PUT",
+                f"/ocs/v2.php/apps/spreed/api/v4/room/{roomid}", {"roomName": name[:255]}, timeout=timeout)
+        return True
+    except urllib.error.HTTPError as e:
+        hint = (f" - {nc_user} needs moderator rights there (occ talk:room:promote)"
+                if e.code in (403, 404) else "")
+        print(f"[talk] Could not rename room {roomid}: HTTP {e.code}{hint}")
+    except (urllib.error.URLError, OSError) as e:
+        print(f"[talk] Could not rename room {roomid}: {e!r}")
+    return False
 
 
 def start_ring(roomid: str, nc_user: str, nc_app_password: str):

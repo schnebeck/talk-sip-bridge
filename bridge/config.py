@@ -143,6 +143,23 @@ class LineConfig:
         # app password"), not its real login password.
         self.notify_user = env("NOTIFY_USER", "")
         self.notify_app_password = env("NOTIFY_APP_PASSWORD", "")
+        # What the configured room is called from the moment a call rings
+        # in it, e.g. "Call from {caller}". Talk's call notification names
+        # the room and nothing else, so this is the only place a caller
+        # can be announced before anybody has answered. Empty leaves the
+        # room's name alone.
+        self.ring_room_name = (env("RING_ROOM_NAME", "") or "").strip()
+        if self.ring_room_name and "{caller}" not in self.ring_room_name:
+            raise RuntimeError(f"{env_prefix}RING_ROOM_NAME must contain {{caller}}, "
+                               f"not {self.ring_room_name!r}")
+        # And what it is called the rest of the time. A fixed name rather
+        # than the one it had before: after a restart in the middle of a
+        # call that one would be the caller's.
+        self.idle_room_name = (env("IDLE_ROOM_NAME", "") or "").strip()
+        if self.idle_room_name and not self.ring_room_name:
+            raise RuntimeError(f"{env_prefix}IDLE_ROOM_NAME needs {env_prefix}RING_ROOM_NAME, "
+                               f"without which the room is never renamed")
+        self.unknown_caller = (env("UNKNOWN_CALLER", "") or "").strip() or "unknown number"
 
         # Which of the numbers reaching this line are the bridge's own,
         # as "<what the INVITE says>=<the number Nextcloud has in

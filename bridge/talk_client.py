@@ -104,6 +104,7 @@ class TalkClient:
         depends on the other being up: a dialout can be refused while the
         room side is reconnecting, and a call in progress is not
         disturbed by the dialout side dropping."""
+        self.run_later(self.inbound.restore_room_name(), "room name")
         await asyncio.gather(signaling.supervise("room", self._serve_room),
                              signaling.supervise("dialout", self._serve_dialout))
 
@@ -250,6 +251,8 @@ class TalkClient:
             await asyncio.to_thread(talk_ocs.end_room_call, roomid,
                                     line.notify_user, line.notify_app_password)
         await self.presence.leave()
+        if entry.named_the_room:
+            await self.inbound.restore_room_name()
 
     def _entry_roomid(self, call_id: str) -> str:
         # Dialout calls carry their own room id, learned from the request

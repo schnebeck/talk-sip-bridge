@@ -64,6 +64,7 @@ class Call:
     ivr: object = None
 
     # -- ringing in Talk, before anyone has answered ---------------------
+    named_the_room: bool = False          # the room is called after this caller
     waiting_for_accept: bool = False
     talk_ring_opener: object = None       # cookie jar of the session that started the ring
     talk_ring_sessionid: str = None       # that session, to exclude it from "somebody answered"
