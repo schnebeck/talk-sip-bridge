@@ -27,21 +27,54 @@ be handed back to stop_ring for Talk to attribute the leave correctly.
 import base64
 import http.cookiejar
 import json
+import re
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 
 from config import config
+from sip_messages import number_forms
 
 
-def request(opener, base: str, auth_header: str, method: str, path: str, body: dict = None):
+def request(opener, base: str, auth_header: str, method: str, path: str, body: dict = None,
+            timeout: float = 5):
     data = json.dumps(body).encode() if body is not None else None
     headers = {"OCS-APIREQUEST": "true", "Accept": "application/json", "Authorization": auth_header}
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(f"{base}{path}", data=data, method=method, headers=headers)
-    with opener.open(req, timeout=5) as resp:
+    with opener.open(req, timeout=timeout) as resp:
         return resp.read()
+
+
+def name_room(roomid: str, nc_user: str, nc_app_password: str, name: str) -> bool:
+    """Names the room after whoever is calling, before it rings.
+
+    The name is left in place afterwards. Every change of it is a line in
+    the conversation, so putting the old one back would write two per call
+    where one already says who rang and when; and Talk words a missed call
+    with the name the room has when somebody looks, which would by then be
+    the wrong one. Talk writes nothing when the name does not change.
+
+    Best effort, and on a short leash: a caller is waiting, and a phone
+    that rings under yesterday's name is better than one that does not
+    ring. Needs moderator rights in the room, like ending its call does."""
+    base = config.backend_url.rstrip('/')
+    auth_header = "Basic " + base64.b64encode(f"{nc_user}:{nc_app_password}".encode()).decode()
+    try:
+        request(urllib.request.build_opener(), base, auth_header, "PUT",
+                f"/ocs/v2.php/apps/spreed/api/v4/room/{roomid}", {"roomName": name[:255]}, timeout=2)
+        return True
+    except urllib.error.HTTPError as e:
+        hint = (f" - {nc_user} needs moderator rights there (occ talk:room:promote)"
+                if e.code in (403, 404) else "")
+        print(f"[talk] Could not name room {roomid} after the caller: HTTP {e.code}{hint}")
+    except (urllib.error.URLError, OSError) as e:
+        print(f"[talk] Could not name room {roomid} after the caller: {e!r}")
+    return False
 
 
 def start_ring(roomid: str, nc_user: str, nc_app_password: str):
@@ -187,3 +220,138 @@ def stop_ring(opener, roomid: str, nc_user: str, nc_app_password: str):
         request(opener, base, auth_header, "DELETE", f"/ocs/v2.php/apps/spreed/api/v4/room/{roomid}/participants/active")
     except (urllib.error.URLError, OSError) as e:
         print(f"[talk] Stopping Talk call ring for room {roomid} failed: {e!r}")
+
+
+DAV = "{DAV:}"
+CARDDAV = "{urn:ietf:params:xml:ns:carddav}"
+LIST_ADDRESS_BOOKS = b'''<?xml version="1.0"?>
+<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>'''
+# Only cards with a telephone number, and of those only what is shown. The
+# photographs alone would be most of the traffic.
+CARDS_WITH_A_NUMBER = b'''<?xml version="1.0"?>
+<c:addressbook-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav"><d:prop><c:address-data>
+<c:prop name="VERSION"/><c:prop name="FN"/><c:prop name="ORG"/><c:prop name="TEL"/>
+</c:address-data></d:prop><c:filter><c:prop-filter name="TEL"/></c:filter></c:addressbook-query>'''
+MAX_ADDRESS_BOOK_BYTES = 32 * 1024 * 1024
+MAX_NAME_LENGTH = 60
+
+CARD_LINE = re.compile(r'(?:[\w-]+\.)?([\w-]+)((?:;(?:"[^"]*"|[^":])*)?):(.*)')
+
+
+def _shown(text: str) -> str:
+    """A value from somebody's address book, as one short line. Control
+    characters and the ones that reverse the direction of writing go."""
+    text = re.sub(r"\\[nN]", " ", text)
+    text = re.sub(r"\\(.)", r"\1", text)
+    text = "".join(c if c.isprintable() else " " for c in text)
+    return " ".join(text.split())[:MAX_NAME_LENGTH].strip()
+
+
+def read_card(card: str):
+    """(name, organisation, numbers) from one vCard."""
+    name, organisation, numbers = "", "", []
+    for line in re.sub(r"\r?\n[ \t]", "", card).splitlines():
+        match = CARD_LINE.fullmatch(line)
+        if not match:
+            continue
+        key, value = match.group(1).upper(), match.group(3)
+        if key == "FN" and not name:
+            name = _shown(value)
+        elif key == "ORG" and not organisation:
+            # The departments behind the organisation are not shown.
+            organisation = _shown(re.split(r"(?<!\\);", value, maxsplit=1)[0])
+        elif key == "TEL":
+            numbers.append(value)
+    return name or organisation, organisation, numbers
+
+
+class ContactDirectory:
+    """Whose number is whose, from the address books one account can see.
+
+    Read in the background and answered from memory, so a slow or absent
+    server costs a caller nothing. What was read last stays valid until
+    something newer has been read."""
+
+    def __init__(self, line):
+        self.line = line
+        self._address_books = {}   # href -> [(forms, name, organisation)]
+        self._said = None
+
+    def start(self):
+        threading.Thread(target=self._keep_reading, daemon=True).start()
+
+    def _keep_reading(self):
+        while True:
+            self.refresh()
+            time.sleep(config.contacts_refresh)
+
+    def refresh(self):
+        try:
+            hrefs = self._list_address_books()
+        except (urllib.error.URLError, OSError, ValueError, ET.ParseError) as e:
+            self._say(f"Could not list the address books of {self.line.notify_user}: {e!r}")
+            return
+        address_books, failures = {}, 0
+        for href in hrefs:
+            try:
+                address_books[href] = self._read_address_book(href)
+            except (urllib.error.URLError, OSError, ValueError, ET.ParseError):
+                failures += 1
+                address_books[href] = self._address_books.get(href, [])
+        self._address_books = address_books
+        self._say(f"{sum(map(len, address_books.values()))} contacts with a number in "
+                  f"{len(address_books)} address books of {self.line.notify_user}"
+                  + (f", {failures} of them unreadable just now" if failures else ""))
+
+    def name_for(self, number: str) -> str:
+        """What to call the owner of a number, or "" when that is not
+        certain. A number several people share is announced as the
+        organisation they share, if they do, and as nobody otherwise."""
+        wanted = self._forms(number)
+        found = [(name, organisation) for book in list(self._address_books.values())
+                 for forms, name, organisation in book if wanted & forms]
+        organisations = {organisation for _, organisation in found if organisation}
+        organisation = organisations.pop() if len(organisations) == 1 else ""
+        if len({name.casefold() for name, _ in found}) == 1:
+            name = found[0][0]
+            return f"{name} ({organisation})" if organisation and organisation != name else name
+        return organisation if found and all(o for _, o in found) else ""
+
+    def _forms(self, number: str) -> set:
+        return number_forms(number, self.line.country_code, self.line.area_code,
+                            self.line.trunk_prefix)
+
+    def _say(self, what: str):
+        """Every few minutes the same line would bury the others."""
+        if what != self._said:
+            self._said = what
+            print(f"[talk] {what}")
+
+    def _list_address_books(self) -> list:
+        home = (urllib.parse.urlsplit(config.backend_url.rstrip("/")).path
+                + f"/remote.php/dav/addressbooks/users/{urllib.parse.quote(self.line.notify_user)}/")
+        tree = self._dav("PROPFIND", home, LIST_ADDRESS_BOOKS, depth="1")
+        hrefs = [response.findtext(f"{DAV}href", "") for response in tree.iter(f"{DAV}response")
+                 if response.find(f".//{CARDDAV}addressbook") is not None]
+        return [href for href in hrefs if href.startswith(home)]
+
+    def _read_address_book(self, href: str) -> list:
+        contacts = []
+        for card in self._dav("REPORT", href, CARDS_WITH_A_NUMBER, depth="1").iter(f"{CARDDAV}address-data"):
+            name, organisation, numbers = read_card(card.text or "")
+            forms = set().union(*map(self._forms, numbers))
+            if name and forms:
+                contacts.append((forms, name, organisation))
+        return contacts
+
+    def _dav(self, method: str, path: str, body: bytes, depth: str):
+        origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(config.backend_url))
+        credentials = f"{self.line.notify_user}:{self.line.notify_app_password}"
+        req = urllib.request.Request(origin + path, data=body, method=method, headers={
+            "Authorization": "Basic " + base64.b64encode(credentials.encode()).decode(),
+            "Content-Type": "application/xml; charset=utf-8", "Depth": depth})
+        with urllib.request.build_opener().open(req, timeout=20) as resp:
+            raw = resp.read(MAX_ADDRESS_BOOK_BYTES + 1)
+        if len(raw) > MAX_ADDRESS_BOOK_BYTES:
+            raise ValueError("address book too large")
+        return ET.fromstring(raw)

@@ -361,6 +361,9 @@ class TalkClient:
 
 def start_in_background(call_manager) -> TalkClient:
     client = TalkClient(call_manager)
+    if call_manager.line.contacts:
+        client.inbound.contacts = talk_ocs.ContactDirectory(call_manager.line)
+        client.inbound.contacts.start()
     thread = threading.Thread(target=client.run_forever, daemon=True)
     thread.start()
     return client
