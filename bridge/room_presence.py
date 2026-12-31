@@ -29,6 +29,7 @@ that from somebody picking up.
 """
 import asyncio
 import json
+import time
 import traceback
 
 import talk_messages
@@ -37,6 +38,9 @@ from call import DIALOUT
 from room_state import RoomCallState, is_room_wide_call_end
 
 from config import config
+
+# Talk itself takes a session for dead after this many seconds without a ping.
+LEFTOVER_AFTER = 100
 
 
 class RoomPresence:
@@ -77,6 +81,26 @@ class RoomPresence:
                         if entry is not None:
                             entry.virtual_room_sessionid = sessionid
 
+    def without_leftovers(self, update: dict) -> dict:
+        """The update, with nobody in the call who is not there any more.
+
+        A ring whose end never reached Talk leaves the notify account
+        standing in the call, for up to a day. Taken for a person it would
+        keep the phone line open after everybody has left. Only that
+        account, and only without a sign of life: somebody may well answer
+        with it."""
+        account = self.client.call_manager.line.notify_user
+        if not account:
+            return update
+        oldest = time.time() - LEFTOVER_AFTER
+
+        def seen(entry):
+            if entry.get("userId") == account and 0 < (entry.get("lastPing") or 0) < oldest:
+                return {**entry, "inCall": 0}
+            return entry
+        return {**update, **{key: [seen(entry) for entry in update[key]]
+                             for key in ("users", "changed") if update.get(key)}}
+
     async def updated(self, update: dict):
         """The room's two answers this bridge acts on: somebody joined the
         call it is ringing for, or the call it is in has ended.
@@ -84,7 +108,7 @@ class RoomPresence:
         Besides per-session updates the server also broadcasts a room-wide
         "the call itself ended" (an "all" entry with a lowercase "incall"),
         which is what Talk's own "end call" button produces."""
-        entered, left = self.client._room_call.apply(update)
+        entered, left = self.client._room_call.apply(self.without_leftovers(update))
 
         with self.client._call_sessions_lock:
             ours = {self.client.own_sessionid}

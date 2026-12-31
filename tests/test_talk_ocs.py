@@ -22,11 +22,13 @@ with 404, which is how this sequence came to look the way it does.
 """
 import io
 import json
+import time
 import unittest
 import urllib.error
 from unittest import mock
 
 from tests.support import env  # noqa: F401  (imported first: sets the environment talk_ocs needs)
+from tests.support import StubLine, needs_media_stack
 import talk_ocs
 
 ROOM = "room-token"
@@ -254,6 +256,26 @@ class RequestTest(unittest.TestCase):
         opener = RecordingOpener()
         talk_ocs.request(opener, "https://nc.example", "Basic x", "GET", "/p")
         self.assertIsNotNone(opener.requests[0]["timeout"])
+
+
+@needs_media_stack
+class LeftoverSessionTest(unittest.TestCase):
+    """A session of the notify account that nobody is behind any more."""
+
+    def in_call(self, user, age):
+        import room_presence
+        client = mock.Mock()
+        client.call_manager.line = StubLine(notify_user=USER)
+        update = {"users": [{"sessionId": "s", "inCall": 1, "userId": user, "lastPing": time.time() - age}],
+                  "changed": [{"sessionId": "t", "inCall": 1}]}
+        seen = room_presence.RoomPresence(client).without_leftovers(update)
+        self.assertEqual(seen["changed"], update["changed"])
+        return bool(seen["users"][0]["inCall"])
+
+    def test_only_the_accounts_own_silent_session_is_not_in_the_call(self):
+        self.assertFalse(self.in_call(USER, age=600))
+        self.assertTrue(self.in_call(USER, age=10), "somebody may answer with this account")
+        self.assertTrue(self.in_call("somebody", age=600))
 
 
 if __name__ == "__main__":
