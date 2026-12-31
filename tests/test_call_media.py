@@ -22,11 +22,12 @@ by tests/hardware/test_publish_and_verify.py.
 """
 import asyncio
 import unittest
+from unittest import mock
 
 from tests.support import needs_media_stack
 
 try:
-    from call_media import CallMedia, Source, parse_ice_candidate
+    from call_media import CallMedia, Source, parse_ice_candidate, sha256_only
 except ImportError:  # no media stack; every test here is skipped
     CallMedia = None
 
@@ -50,6 +51,9 @@ class FakePeerConnection:
 
     async def setRemoteDescription(self, description):
         self.remote = description
+
+    async def createOffer(self):
+        return "offer"
 
     async def createAnswer(self):
         return "answer"
@@ -146,8 +150,6 @@ class SubscriberOfferTest(unittest.TestCase):
         new one when the publisher is not sending yet. An answer carrying
         the old one's id is refused - "answer message sid does not match
         subscriber sid" - so the second offer is the live one."""
-        from unittest import mock
-
         media = self.media()
         run(media.answer_subscriber_offer(self.PERSON, "v=0 offer"))
         first = self.source(media).pc
@@ -175,6 +177,40 @@ class SubscriberOfferTest(unittest.TestCase):
         self.assertIs(media.source("other"), other)
         self.assertFalse(other.pc.closed)
         self.assertFalse(other.offer_arrived.is_set())
+
+
+@needs_media_stack
+class FingerprintTest(unittest.TestCase):
+    """Janus drops a description that names a hash it does not know."""
+
+    SDP = ("v=0\r\n"
+           "m=audio 9 UDP/TLS/RTP/SAVPF 96\r\n"
+           "a=fingerprint:sha-256 AA:BB\r\n"
+           "a=fingerprint:sha-384 CC:DD\r\n"
+           "a=fingerprint:sha-512 EE:FF\r\n"
+           "a=setup:actpass\r\n")
+    WANTED = ("v=0\r\n"
+              "m=audio 9 UDP/TLS/RTP/SAVPF 96\r\n"
+              "a=fingerprint:sha-256 AA:BB\r\n"
+              "a=setup:actpass\r\n")
+
+    def test_only_the_sha256_fingerprint_is_left(self):
+        self.assertEqual(sha256_only(self.SDP), self.WANTED)
+
+    def test_a_description_without_the_others_is_untouched(self):
+        self.assertEqual(sha256_only(self.WANTED), self.WANTED)
+
+    def test_the_offer_for_the_phones_audio_carries_one_fingerprint(self):
+        media = CallMedia("call-1", rtp_session=None)
+        media.publisher = FakePeerConnection(answer_sdp=self.SDP)
+        self.assertEqual(run(media.publisher_offer()), self.WANTED)
+
+    def test_the_answer_for_a_participants_audio_carries_one_fingerprint(self):
+        """The direction that is easy to forget: it is an answer, built
+        somewhere else, and refused for the same reason."""
+        media = CallMedia("call-1", rtp_session=None)
+        media.subscribers["person"] = Source("person", FakePeerConnection(answer_sdp=self.SDP))
+        self.assertEqual(run(media.answer_subscriber_offer("person", "v=0 offer")), self.WANTED)
 
 
 @needs_media_stack

@@ -55,6 +55,19 @@ DEAD_STATES = ("failed", "closed", "disconnected")
 CONNECTION_POLL_INTERVAL = 5
 
 
+def sha256_only(sdp: str) -> str:
+    """The same description with only its SHA-256 fingerprints.
+
+    aiortc 1.18 announces the certificate under SHA-384 and SHA-512 as
+    well. Janus 1.4 refuses the whole description over a hash it does not
+    know ("Invalid fingerprint (unsupported hash)") rather than skipping
+    that line, so the call connects and carries silence both ways. It is
+    one certificate named three times; nothing is lost by naming it once."""
+    return "".join(line for line in sdp.splitlines(keepends=True)
+                   if not line.lower().startswith("a=fingerprint:")
+                   or line.lower().startswith("a=fingerprint:sha-256 "))
+
+
 def parse_ice_candidate(cand_str: str, sdp_mid=None, sdp_mline_index=0) -> RTCIceCandidate:
     parts = cand_str.replace("candidate:", "").split()
     return RTCIceCandidate(
@@ -135,7 +148,7 @@ class CallMedia:
         """Creates the offer and waits out ICE gathering; the SDP that comes
         back is what the client sends."""
         await self.publisher.setLocalDescription(await self.publisher.createOffer())
-        return self.publisher.localDescription.sdp
+        return sha256_only(self.publisher.localDescription.sdp)
 
     async def accept_publisher_answer(self, sdp: str):
         await self.publisher.setRemoteDescription(RTCSessionDescription(sdp=sdp, type="answer"))
@@ -259,7 +272,7 @@ class CallMedia:
         source.offer_arrived.set()
         await source.pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type="offer"))
         await source.pc.setLocalDescription(await source.pc.createAnswer())
-        return source.pc.localDescription.sdp
+        return sha256_only(source.pc.localDescription.sdp)
 
     async def prepare_for_new_offer(self, sessionid: str):
         """Throws away one subscription the server no longer knows and
