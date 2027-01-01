@@ -83,6 +83,7 @@ class InboundHangupTest(unittest.TestCase):
     def test_it_is_a_bye_for_this_call(self):
         self.assertTrue(self.bye.startswith("BYE "))
         self.assertIn("Call-ID: abc@gateway", self.bye)
+        self.assertIn("CSeq: 2 BYE", self.bye)
 
     def test_it_goes_to_the_dialog_contact(self):
         """Not to the registrar and not to the number originally dialled:
@@ -224,6 +225,23 @@ class HangupMatrixTest(unittest.TestCase):
                          "a call nobody answered was ended with BYE")
         self.assertTrue(self.first_line(manager).startswith("SIP/2.0 6"),
                         f"expected a final response, got {self.first_line(manager)!r}")
+
+    def test_the_end_of_a_call_is_numbered_after_its_last_invite(self):
+        """A gateway that asks for a password gets two INVITEs. The BYE
+        then repeated the number of the second one, was refused, and the
+        person called stayed on the line after everybody left in Talk."""
+        for challenges in (0, 1, 2):
+            with self.subTest(challenges=challenges):
+                manager = self.manager_for("outbound", "connected")
+                for _ in range(challenges):
+                    manager._retry_invite_with_auth(manager.call["attempt"], "401", {
+                        "www-authenticate": 'Digest realm="gw", nonce="n"'})
+                manager.hangup()
+                numbers = [int(line.split()[1]) for message in manager.transport.sent
+                           for line in message.split("\r\n") if line.startswith("CSeq: ")]
+                self.assertTrue(self.first_line(manager).startswith("BYE "))
+                self.assertEqual(numbers[-1], challenges + 2)
+                self.assertEqual(numbers, sorted(set(numbers)))
 
     def test_hanging_up_twice_sends_nothing_the_second_time(self):
         manager = self.manager_for("outbound", "connected")

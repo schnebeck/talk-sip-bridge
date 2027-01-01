@@ -337,11 +337,15 @@ class CallManager:
             # dialed) - falls back to the original target if a call somehow
             # never captured one (should not normally happen once connected).
             request_uri = call.get("remote_contact") or f"sip:{call['number']}@{line.gateway_host}"
+            # One past the INVITE that was answered. Answering a challenge
+            # takes a number of its own, and a BYE that repeats it is
+            # refused ("500 Invalid CSeq") with the call left up.
+            attempt = call["attempt"]
             self.transport.send(sip_requests.build_bye(
                 line, request_uri=request_uri, call_id=call["call_id"],
                 from_header=f"{sip_requests.address(line, line.sip_user)};tag={call['from_tag']}",
                 to_header=f"{sip_requests.address(line, call['number'])};tag={call['to_tag']}",
-                branch=sip_requests.new_branch()))
+                branch=sip_requests.new_branch(), cseq=attempt.cseq + 1))
         elif call.get("status") == "ringing":
             # An incoming call that was never answered has no dialog
             # either: only "180 Ringing" went out, and a BYE against
@@ -373,7 +377,8 @@ class CallManager:
                 line, request_uri=request_uri, call_id=call["call_id"],
                 from_header=_with_tag(headers.get("to", ""), call["to_tag"]),
                 to_header=headers.get("from", ""),
-                branch=sip_requests.new_branch()), call["remote_addr"])
+                # The first request this side sends in the dialog.
+                branch=sip_requests.new_branch(), cseq=2), call["remote_addr"])
         print(f"[call:{line.id}] Hanging up {call['call_id']} towards {request_uri}")
         self._watch_bye(call["call_id"])
         self.on_call_ended(call_id=call["call_id"], reason="local_hangup")

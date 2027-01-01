@@ -168,14 +168,14 @@ class ByeTest(unittest.TestCase):
         often an opaque per-dialog address, not the number dialled."""
         message = build_bye(StubLine(), request_uri="sip:opaque-42@192.0.2.1:5060",
                             call_id="cid", from_header="<sip:a@b>;tag=1",
-                            to_header="<sip:c@d>;tag=2", branch="z9hG4bKb")
+                            to_header="<sip:c@d>;tag=2", branch="z9hG4bKb", cseq=7)
         self.assertEqual(header_lines(message)[0], "BYE sip:opaque-42@192.0.2.1:5060 SIP/2.0")
-        self.assertEqual(header_value(message, "CSeq"), "2 BYE")
+        self.assertEqual(header_value(message, "CSeq"), "7 BYE")
 
     def test_both_dialog_tags_are_preserved(self):
         message = build_bye(StubLine(), request_uri="sip:x", call_id="cid",
                             from_header="<sip:a@b>;tag=local",
-                            to_header="<sip:c@d>;tag=remote", branch="z9hG4bKb")
+                            to_header="<sip:c@d>;tag=remote", branch="z9hG4bKb", cseq=7)
         self.assertEqual(header_value(message, "From"), "<sip:a@b>;tag=local")
         self.assertEqual(header_value(message, "To"), "<sip:c@d>;tag=remote")
 

@@ -189,7 +189,7 @@ def build_cancel(line, *, number: str, call_id: str, from_tag: str, branch: str,
 
 
 def build_bye(line, *, request_uri: str, call_id: str, from_header: str, to_header: str,
-              branch: str, cseq=2) -> bytes:
+              branch: str, cseq) -> bytes:
     """request_uri is the peer's own Contact from the dialog, not the
     address originally dialled - see sip_messages.extract_contact_uri."""
     return build_request(
