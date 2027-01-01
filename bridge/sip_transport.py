@@ -184,7 +184,11 @@ class TcpSipTransport(_SipTransportBase):
     def _connect(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.settimeout(config.sip_response_timeout)
-        sock.connect((self.line.proxy_host, self.line.proxy_port))
+        try:
+            sock.connect((self.line.proxy_host, self.line.proxy_port))
+        except OSError:
+            sock.close()
+            raise
         sock.settimeout(None)
         threading.Thread(target=self._read_loop, args=(sock, "gateway"), daemon=True).start()
         self._start_keepalive(sock)
@@ -223,7 +227,8 @@ class TcpSipTransport(_SipTransportBase):
                     print(f"[sip:{self.line.id}] Send over TCP failed ({e!r})"
                           + (", reconnecting" if attempt == 1 else ""))
                     try:
-                        self._out.close()
+                        if self._out is not None:
+                            self._out.close()
                     except OSError:
                         pass
                     self._out = None

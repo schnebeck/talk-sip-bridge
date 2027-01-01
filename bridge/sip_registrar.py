@@ -170,12 +170,20 @@ class SipRegistrar:
             if self.registered:
                 return True
             self.wanted = True
-            self.registered = self._do_register(config.register_expires)
+            # Persist the wanted state and (re)start the keepalive before
+            # the first attempt, not after it: _do_register can raise on a
+            # dead network path, and doing this afterwards left the line
+            # wanted in memory but permanently dead - no state marker for a
+            # restart to resume, and no keepalive to retry.
             self._persist(True)
             self.stop_event.clear()
             if self.keepalive_thread is None or not self.keepalive_thread.is_alive():
                 self.keepalive_thread = threading.Thread(target=self._keepalive_loop, daemon=True)
                 self.keepalive_thread.start()
+            try:
+                self.registered = self._do_register(config.register_expires)
+            except Exception:
+                self.registered = False
             return self.registered
 
     def turn_off(self, persist: bool = True) -> bool:
@@ -202,6 +210,7 @@ class SipRegistrar:
         return {
             "line": self.line.id,
             "registered": self.registered,
+            "wanted": self.wanted,
             "username": self.line.sip_user,
             "proxy": f"{self.line.proxy_host}:{self.line.proxy_port}",
             "last_error": self.last_error,
