@@ -172,6 +172,7 @@ class TalkClient:
                 with self._call_sessions_lock:
                     for sessionid in event.get("leave") or []:
                         self._room_roster.pop(sessionid, None)
+                self.presence.left_room(event.get("leave") or [])
             elif event.get("target") == "participants" and event.get("type") == "update":
                 await self.presence.updated(event.get("update") or {})
         elif config.signaling_debug:

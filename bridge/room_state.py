@@ -111,6 +111,12 @@ class RoomCallState:
                 if was & FLAG_IN_CALL and not current.get(s, 0) & FLAG_IN_CALL}
         return entered, left
 
+    def forget(self, session_id: str):
+        """Takes one session out of the call without the server saying so.
+        Should it be there after all, its next update enters it again."""
+        if self._flags:
+            self._flags.pop(session_id, None)
+
     def accepted_by(self, entered: set, ours: set):
         """Which session id counts as somebody answering, or None. Sorted so
         that a snapshot listing several at once resolves the same way twice."""

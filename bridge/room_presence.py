@@ -207,6 +207,50 @@ class RoomPresence:
             return
         self.client._hangup_sip(reason)
 
+    def stream_ended(self, sip_call_id: str, sessionid: str):
+        """Somebody's audio stopped arriving, and not because this bridge
+        stopped listening. Muting does not do this: the stream goes on."""
+        asyncio.ensure_future(self._confirm_gone(sip_call_id, sessionid))
+
+    def left_room(self, sessionids):
+        """Sessions the server took out of the room. For a browser that
+        crashed or lost its network this is all there is: Talk's own
+        "left the call" names a session the server has just forgotten,
+        and is dropped."""
+        with self.client._call_sessions_lock:
+            calls = [call_id for call_id, entry in self.client._call_sessions.items()
+                     if not entry.waiting_for_accept]
+        for sessionid in set(sessionids) & self.client._room_call.others_in_call(set()):
+            for call_id in calls:
+                asyncio.ensure_future(self._confirm_gone(call_id, sessionid))
+
+    async def _confirm_gone(self, sip_call_id: str, sessionid: str):
+        """Ends the call when the last person's stream is over or they are
+        out of the room, even if the call still lists them.
+
+        Talk takes a session it has not heard from for 100 seconds out of
+        the call while the browser goes on sending, for instance in a tab
+        that rejoined after a night in the background. Leaving is then
+        answered with a 404 and announced to nobody - measured: the phone
+        line was still up a minute later."""
+        await asyncio.sleep(config.empty_room_grace)
+        with self.client._call_sessions_lock:
+            entry = self.client._call_sessions.get(sip_call_id)
+            media = entry.media if entry else None
+            if entry is None:
+                return  # the call ended on its own meanwhile
+            stopped = media is not None and media.has_ended(sessionid)
+            if not stopped and sessionid in self.client._room_roster:
+                return  # they are back
+            ours = {self.client.own_sessionid}
+            for call in self.client._call_sessions.values():
+                ours |= call.own_session_ids()
+        self.client._room_call.forget(sessionid)
+        if not self.client._room_call.anyone_in_call_besides(ours):
+            self.client._hangup_sip(
+                f"{sessionid[:8]} is gone and nobody else is in the call "
+                f"- ending SIP side")
+
     async def join(self, roomid: str) -> None:
         """Puts the room connection in the room. Two things need it, and
         they happen at different moments: publishing the call's audio -

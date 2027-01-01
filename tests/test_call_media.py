@@ -178,6 +178,40 @@ class SubscriberOfferTest(unittest.TestCase):
 
 
 @needs_media_stack
+class StreamEndTest(unittest.TestCase):
+    def relay_until_it_ends(self, *, received=True, dropped=False):
+        """One participant's stream failing under the relay. Returns the
+        media and who was reported as having stopped."""
+        media = media_with(human="anna")
+        source = media.subscribers["anna"]
+        source.receiving = received
+        if dropped:
+            media.subscribers.pop("anna")
+        over = []
+        media.on_stream_ended = over.append
+
+        class Track:
+            async def recv(self):
+                raise ConnectionError("the publisher is gone")
+        run(media._relay(Track(), source))
+        return media, over
+
+    def test_a_stream_the_other_side_ended_is_reported(self):
+        media, over = self.relay_until_it_ends()
+        self.assertEqual(over, ["anna"])
+        self.assertTrue(media.has_ended("anna"))
+
+    def test_one_this_call_stopped_listening_to_is_not(self):
+        self.assertEqual(self.relay_until_it_ends(dropped=True)[1], [])
+
+    def test_nor_one_that_never_delivered_anything(self):
+        """A negotiation that failed says nothing about who is there."""
+        media, over = self.relay_until_it_ends(received=False)
+        self.assertEqual(over, [])
+        self.assertFalse(media.has_ended("anna"))
+
+
+@needs_media_stack
 class CandidateTest(unittest.TestCase):
     def test_a_candidate_reaches_the_connection(self):
         pc = FakePeerConnection()

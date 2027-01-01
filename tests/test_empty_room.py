@@ -134,5 +134,70 @@ class EmptyRoomTest(unittest.TestCase):
         self.assertEqual(eventually, ["everyone left"], "and then never ended at all")
 
 
+def stream_over(room, *, ended=True, has_call=True, in_room=True):
+    """Runs the check that follows the end of somebody's stream."""
+    c = client(room, has_call=has_call)
+    c._room_roster = {HUMAN: {"is_human": True}} if in_room else {}
+    for call in c._call_sessions.values():
+        call.media = mock.Mock()
+        call.media.has_ended.side_effect = lambda s: ended and s == HUMAN
+    reasons = []
+    c._hangup_sip = lambda reason=None: reasons.append(reason)
+    loop = asyncio.new_event_loop()
+    with mock.patch.object(room_presence.config, "empty_room_grace", 0.02):
+        try:
+            loop.run_until_complete(room_presence.RoomPresence(c)._confirm_gone("call-1", HUMAN))
+        finally:
+            loop.close()
+    return reasons
+
+
+@needs_media_stack
+class StreamOverTest(unittest.TestCase):
+    def test_the_call_ends_although_the_room_still_lists_them(self):
+        """Talk had dropped their session, so leaving was told to nobody."""
+        self.assertEqual(len(stream_over(room_with(HUMAN, "bridge-session"))), 1)
+
+    def test_it_goes_on_for_somebody_else(self):
+        self.assertEqual(stream_over(room_with(HUMAN, "another-person")), [])
+
+    def test_a_stream_that_is_back_keeps_the_call(self):
+        self.assertEqual(stream_over(room_with(HUMAN), ended=False), [])
+
+    def test_somebody_who_is_out_of_the_room_is_gone_too(self):
+        """A browser that crashed ends no stream; the server only says,
+        half a minute later, that it is no longer in the room."""
+        self.assertEqual(len(stream_over(room_with(HUMAN), ended=False, in_room=False)), 1)
+
+    def leaving(self, room, **call):
+        """Who is checked on after HUMAN left the room."""
+        c = client(room)
+        for name, value in call.items():
+            setattr(c._call_sessions["call-1"], name, value)
+        presence, checked = room_presence.RoomPresence(c), []
+
+        async def confirm_gone(call_id, sessionid):
+            checked.append((call_id, sessionid))
+        presence._confirm_gone = confirm_gone
+
+        async def scenario():
+            presence.left_room([HUMAN])
+            await asyncio.sleep(0)
+        asyncio.new_event_loop().run_until_complete(scenario())
+        return checked
+
+    def test_leaving_the_room_counts_for_those_in_the_call(self):
+        self.assertEqual(self.leaving(room_with(HUMAN)), [("call-1", HUMAN)])
+
+    def test_closing_the_chat_does_not_end_somebody_elses_call(self):
+        self.assertEqual(self.leaving(room_with("another-person")), [])
+
+    def test_a_caller_still_waiting_is_not_hung_up_on(self):
+        self.assertEqual(self.leaving(room_with(HUMAN), waiting_for_accept=True), [])
+
+    def test_a_call_that_ended_meanwhile_is_left_alone(self):
+        self.assertEqual(stream_over(room_with(HUMAN), has_call=False), [])
+
+
 if __name__ == "__main__":
     unittest.main()

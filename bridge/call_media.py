@@ -72,6 +72,7 @@ class Source:
         self.sessionid = sessionid
         self.pc = pc
         self.receiving = False             # a frame arrived: this one really works
+        self.ended = False                 # and then the other side stopped sending
         self.offer_arrived = asyncio.Event()
         self.answered_an_offer = False
         self.on_receiving = on_receiving
@@ -104,6 +105,9 @@ class CallMedia:
         # arrives from them - the only evidence that their audio reaches
         # the phone.
         self.on_media_flowing = None
+        # Called with a session id when a stream that did arrive ends from
+        # the other side - not when this call stops listening to it.
+        self.on_stream_ended = None
         self._poll_task = None
         self._lost = False
         # Everything a subscription receives goes in here, and one pump
@@ -156,6 +160,10 @@ class CallMedia:
         and the subscription dies with it."""
         source = self.subscribers.get(sessionid)
         return source is not None and source.alive
+
+    def has_ended(self, sessionid: str) -> bool:
+        source = self.subscribers.get(sessionid)
+        return source is not None and source.ended
 
     @property
     def subscriber_alive(self) -> bool:
@@ -322,6 +330,10 @@ class CallMedia:
                 self.mixer.write(sessionid, pcm)
         except Exception as e:
             print(f"[talk] Human audio relay for {self.sip_call_id} ended ({e!r})")
+            if source.receiving and self.subscribers.get(sessionid) is source:
+                source.ended = True
+                if self.on_stream_ended is not None:
+                    self.on_stream_ended(sessionid)
 
     # -- routing and candidates ------------------------------------------
     def peer_for(self, sender_sessionid: str):

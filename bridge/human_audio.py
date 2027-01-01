@@ -188,6 +188,8 @@ class HumanAudio:
                   f"({len(media.receiving_from)} of {len(media.subscribers)} sources)")
 
         media.on_media_flowing = flowing
+        media.on_stream_ended = lambda sessionid: self.client.presence.stream_ended(
+            sip_call_id, sessionid)
         await self.pursue(sip_call_id, media, human_sessionid, state.start())
 
     async def start_all(self, sip_call_id: str, media):
